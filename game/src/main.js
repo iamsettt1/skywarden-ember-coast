@@ -9,7 +9,8 @@ import {
   createAudio, startAudio, updateAudio, setMuted, playRingChime, playWarningBeep,
   playClick, playDropWhistle, playThump, playFanfare, playCrash,
 } from './audio.js';
-import { MISSIONS, startMission, updateMission, dropCrate } from './missions.js';
+import { MISSIONS, startMission, updateMission, dropCrate, takePhoto } from './missions.js';
+import { syncDamage } from './flight-model.js';
 import {
   createRenderer, updateCamera, renderWorld, projectPoint,
   spawnParticle, updateParticles,
@@ -65,29 +66,37 @@ function setupShotScene(shot) {
   game.frozen = true;
   game.mode = 'fly';
   const plane = game.plane;
+  game.aircraftOffsetX = 0;
+  game.debriefOffsetX = 0;
   if (shot === '1') {
-    // Cover: golden-hour chase view banking toward the first gold ring, with
-    // runway, town and coast below and the sun low ahead-left.
+    // Cover: true chase view from behind-above, tail toward camera, plane
+    // lower-centre; the big gold ring centred ahead over the coast with the
+    // runway, town, snow-shouldered island and sun-glitter sea beyond.
     game.t = 12.4;
     startMission(game, 'rings');
     game.mission.time = 9;
-    game.mission.score = 0;
+    game.mission.score = 1250;
+    game.mission.ringIndex = 0;
     game.mission.banner = 'RING RUN — THREAD THE GOLD RING';
     game.mission.bannerUntil = game.t + 999;
-    placeAircraft(plane, 105, 348, -2930, 0.30, 57, 0.74);
-    plane.bank = -0.30; plane.pitch = 0.035; plane.gearDown = false;
-    plane.fuel = 82; plane.rpm = 2380; plane.agl = 330;
+    game.mission.rings[0].heading = 0.04;   // ring faces the approach: a true circle
+    placeAircraft(plane, 352, 178, -3060, 0.0, 57, 0.74);
+    plane.bank = -0.13; plane.pitch = 0.02; plane.gearDown = false;
+    plane.fuel = 82; plane.rpm = 2380; plane.agl = 196;
+    plane.oilPressure = 66; plane.engineTemp = 88;
     plane.windX = 2.5; plane.windZ = -1.5;
-    game.aircraftOffsetX = -78;
     game.view = 'chase';
   } else if (shot === '2') {
+    // Cockpit short final: close enough that the runway, threshold keys and
+    // PAPI (two white, two red) fill the windscreen.
     game.t = 21.7;
     startMission(game, 'storm');
     game.paletteName = 'dusk';
     const th = runwayThreshold();
-    placeAircraft(plane, th.x + 4, RUNWAY.elevation + 66, th.z - 980, 0.012, 38, 0.42);
-    plane.pitch = -0.045; plane.bank = 0.02; plane.gearDown = true; plane.flaps = 2;
-    plane.fuel = 63; plane.rpm = 1690; plane.agl = 66; plane.vy = -2.1;
+    placeAircraft(plane, th.x + 2, RUNWAY.elevation + 12, th.z - 245, 0.008, 34, 0.42);
+    plane.pitch = -0.035; plane.bank = 0.015; plane.gearDown = true; plane.flaps = 2;
+    plane.fuel = 63; plane.rpm = 1690; plane.agl = 12; plane.vy = -1.7;
+    plane.oilPressure = 58; plane.engineTemp = 79;
     plane.windX = 11.5; plane.windZ = -3.5;
     game.mission.time = 97;
     game.mission.def = { ...game.mission.def, name: 'DUSK APPROACH' };
@@ -101,6 +110,7 @@ function setupShotScene(shot) {
     placeAircraft(plane, 3650, 472, 1750, 0.698, 52, 0.70);
     plane.bank = 0.30; plane.pitch = -0.02; plane.gearDown = false;
     plane.fuel = 71; plane.rpm = 2260; plane.agl = 410;
+    plane.oilPressure = 64; plane.engineTemp = 86;
     plane.windX = -6.5; plane.windZ = 2.0;
     const crate = game.mission.crate;
     crate.state = 'falling';
@@ -112,16 +122,36 @@ function setupShotScene(shot) {
     game.view = 'chase';
     void VILLAGE;
   } else if (shot === '4') {
+    // Consequences: she comes home hurt through the storm — oil smoke
+    // streaming, wing bent, oil pressure in the red — on a forced-landing
+    // approach to the lit runway, debrief grade card already grading her.
     game.t = 14.65;             // lightning phase: a soft flash over the field
     startMission(game, 'storm');
     const th = runwayThreshold();
-    placeAircraft(plane, th.x - 235, RUNWAY.elevation + 152, th.z - 960, 0.13, 41, 0.50);
-    plane.pitch = -0.05; plane.bank = -0.22; plane.gearDown = true; plane.flaps = 2;
-    game.aircraftOffsetX = -118;
-    plane.fuel = 41; plane.damage = 12; plane.rpm = 1880; plane.agl = 138; plane.vy = -2.6;
+    placeAircraft(plane, th.x - 265, RUNWAY.elevation + 112, th.z - 720, 0.30, 39, 0.44);
+    plane.pitch = -0.055; plane.bank = -0.19; plane.gearDown = true; plane.flaps = 2;
+    game.aircraftOffsetX = -258;
+    game.debriefOffsetX = 338;
+    plane.fuel = 34; plane.rpm = 1740; plane.agl = 104; plane.vy = -2.9;
+    plane.damageZones = { wing: 46, engine: 68, gear: 31 };
+    syncDamage(plane);
+    plane.oilPressure = 19; plane.oilTemp = 121; plane.engineTemp = 119;
+    plane.carbIce = 0.38; plane.yawSlip = -0.42;
     plane.windX = 11.5; plane.windZ = -3.5;
-    game.mission.time = 88;
-    game.mission.banner = 'STORM LANDING — CROSSWIND 22 KT';
+    game.mission.time = 164;
+    game.mission.score = 640;
+    game.mission.finished = true;
+    game.mission.debrief = {
+      summary: 'Down on runway 36 with a cooked engine and a bent wing. She brought you home.',
+      score: 640, timeBonus: 144, fuelBonus: 136, damagePenalty: 306, total: 614,
+      time: 164, medal: 'BRONZE', grade: 'C',
+      zones: { wing: 46, engine: 68, gear: 31 },
+      oilPressure: 19, engineTemp: 119, isNewBest: false, bestTotal: 1085,
+      photos: null, formationTime: null,
+    };
+    game.mode = 'debrief';
+    game.mission.banner = 'FORCED LANDING — SMOKE TRAILING';
+    game.mission.bannerUntil = game.t + 999;
     game.mission.bannerUntil = game.t + 999;
     game.view = 'chase';
   }
@@ -158,6 +188,10 @@ function updateMenuAutopilot() {
   plane.agl = 430;
   plane.fuel = 86;
   plane.damage = 0;
+  plane.damageZones = { wing: 0, engine: 0, gear: 0 };
+  plane.oilPressure = 66; plane.engineTemp = 86; plane.carbIce = 0;
+  plane.yawSlip = 0; plane.spin = 0; plane.stalled = false; plane.buffet = 0;
+  plane.icingConditions = false;
   updateCamera(game, 0, true);
 }
 
@@ -169,6 +203,7 @@ function beginMission(missionId) {
   game.help = false;
   game.view = 'chase';
   game.aircraftOffsetX = 0;
+  game.debriefOffsetX = 0;
   game.lastTouchdownSeen = null;
   startMission(game, missionId);
   game.palette = PALETTES[game.paletteName];
@@ -195,7 +230,13 @@ function handleKeys() {
   }
 
   if (wasPressed(input, 'escape')) { setupMenuScene(); return; }
-  if (wasPressed(input, 'p')) game.paused = !game.paused;
+  // P is the camera shutter on Photo Recon; O pauses everywhere (P too,
+  // outside Photo Recon).
+  if (wasPressed(input, 'p') && game.mode === 'fly' && game.mission && game.mission.id === 'photo') {
+    if (takePhoto(game)) playClick(game.audio);
+  } else if (wasPressed(input, 'p') || wasPressed(input, 'o')) {
+    game.paused = !game.paused;
+  }
   if (game.mode === 'debrief') {
     if (wasPressed(input, 'enter') || wasPressed(input, 'r')) beginMission(game.mission.id);
     return;
@@ -243,6 +284,16 @@ function spawnFlightParticles(dt) {
         });
       }
     }
+    if (plane.damageZones.engine > 18 && !plane.onGround) {
+      // Oil smoke plume from the hurt engine, thickening with damage.
+      const severity = Math.min(1, plane.damageZones.engine / 85);
+      spawnParticle(game, {
+        x: plane.x + fx * 6 + rx * 1.6, y: plane.y + 0.4, z: plane.z + fz * 6 + rz * 1.6,
+        vx: -fx * 7, vy: 1.1, vz: -fz * 7,
+        maxLife: 2.6, size: 1.1 + severity, grow: 2.4,
+        color: '42,40,44', alpha: 0.16 + severity * 0.30,
+      });
+    }
     if (plane.onGround && plane.speed > 16) {
       spawnParticle(game, {
         x: plane.x - fx * 3, y: plane.y - 1.8, z: plane.z - fz * 3,
@@ -261,6 +312,7 @@ function handleMissionEvents(events) {
       if (event.distance < 180) playFanfare(game.audio);
     }
     if (event.type === 'crash') playCrash(game.audio);
+    if (event.type === 'escortDone') playFanfare(game.audio);
   }
 }
 

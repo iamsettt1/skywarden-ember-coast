@@ -3,7 +3,9 @@
 // objective banner, warnings, start menu with mission cards, help and debrief.
 
 import { clamp, headingDegrees, flightWarnings, wrapAngle } from './flight-model.js';
-import { missionTarget, objectiveLine, formatTime, MISSIONS } from './missions.js';
+import {
+  missionTarget, objectiveLine, formatTime, MISSIONS, loadBestScores, photoFraming,
+} from './missions.js';
 import { RUNWAY, TOWN, VILLAGE, terrainHeight } from './world.js';
 import { roundRect } from './aircraft.js';
 import { CONTROL_HELP } from './input.js';
@@ -24,6 +26,8 @@ export function drawHud(game) {
   drawWarnings(game);
   drawBanner(game);
   drawTargetMarker(game);
+  if (game.mission && game.mission.id === 'photo') drawPhotoViewfinder(game);
+  if (game.mission && game.mission.id === 'escort') drawSeparationMeter(game);
 }
 
 function panel(game, x, y, w, h, alpha = 0.52) {
@@ -167,6 +171,26 @@ export function drawMinimap(game) {
       ctx.beginPath(); ctx.arc(px, py, 4.4, 0, Math.PI * 2); ctx.stroke();
     });
   }
+  if (game.mission && game.mission.photos) {
+    game.mission.photos.forEach((lm, i) => {
+      const [px, py] = toMap(lm.x, lm.z);
+      ctx.strokeStyle = lm.best >= 300 ? 'rgba(90,255,160,0.95)'
+        : i === game.mission.photoIndex ? AMBER : 'rgba(127,212,255,0.8)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px - 4.5, py - 4.5, 9, 9);
+    });
+  }
+  if (game.mission && game.mission.cargo) {
+    const [px, py] = toMap(game.mission.cargo.x, game.mission.cargo.z);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(game.mission.cargo.heading);
+    ctx.fillStyle = '#ffd9a0';
+    ctx.beginPath();
+    ctx.moveTo(0, -8); ctx.lineTo(7, 6); ctx.lineTo(0, 3); ctx.lineTo(-7, 6);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
   const target = missionTarget(game);
   if (target) {
     const [px, py] = toMap(target.x, target.z);
@@ -246,20 +270,68 @@ export function drawSpeedAndAltitude(game) {
 
 export function drawSystemsPanel(game) {
   const { ctx, H, plane } = game;
-  const y = H - 118;
-  panel(game, 16, y, 252, 102);
+  const y = H - 164;
+  panel(game, 16, y, 340, 148);
   bar(game, 30, y + 16, 150, 'THROTTLE', plane.throttle, AMBER);
-  bar(game, 30, y + 44, 150, 'FUEL', plane.fuel / 100, plane.fuel < 14 ? '#ff5a48' : CYAN);
-  bar(game, 30, y + 72, 150, 'DAMAGE', plane.damage / 100, plane.damage > 45 ? '#ff5a48' : '#c9b8ff');
+  bar(game, 30, y + 42, 150, 'FUEL', plane.fuel / 100, plane.fuel < 14 ? '#ff5a48' : CYAN);
+  // Oil pressure + head temperature: the two gauges that punish a heavy
+  // throttle hand. Numbers beside the bars so the trend is unmissable.
+  const oilFrac = clamp(plane.oilPressure / 82, 0, 1);
+  bar(game, 30, y + 68, 150, 'OIL PRESS', oilFrac,
+    plane.oilPressure < 26 ? '#ff5a48' : plane.oilPressure < 38 ? '#ffb84d' : '#7fe8a8');
+  const tempFrac = clamp((plane.engineTemp - 30) / 110, 0, 1);
+  bar(game, 30, y + 94, 150, 'ENG TEMP', tempFrac,
+    plane.engineTemp > 112 ? '#ff5a48' : plane.engineTemp > 104 ? '#ffb84d' : '#9fe8a8');
   ctx.textAlign = 'left';
   ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.fillStyle = plane.oilPressure < 26 ? '#ff5a48' : INK;
+  ctx.fillText(`${Math.round(plane.oilPressure)} psi`, 190, y + 78);
+  ctx.fillStyle = plane.engineTemp > 112 ? '#ff5a48' : INK;
+  ctx.fillText(`${Math.round(plane.engineTemp)}°C`, 190, y + 104);
   ctx.fillStyle = plane.gearDown ? '#7fe8a8' : 'rgba(242,247,251,0.55)';
-  ctx.fillText(plane.gearDown ? 'GEAR ▼' : 'GEAR ▲', 196, y + 28);
+  ctx.fillText(plane.gearDown ? 'GEAR ▼' : 'GEAR ▲', 262, y + 26);
   ctx.fillStyle = plane.flaps > 0 ? AMBER : 'rgba(242,247,251,0.55)';
-  ctx.fillText(`FLAPS ${plane.flaps}`, 196, y + 56);
+  ctx.fillText(`FLAPS ${plane.flaps}`, 262, y + 52);
   const windKt = Math.round(Math.hypot(plane.windX, plane.windZ) * 1.944);
   ctx.fillStyle = INK;
-  ctx.fillText(`WIND ${windKt}kt`, 196, y + 84);
+  ctx.fillText(`WIND ${windKt}kt`, 262, y + 78);
+  if (plane.carbIce > 0.12) {
+    ctx.fillStyle = '#aee6ff';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.fillText(`CARB ICE ${Math.round(plane.carbIce * 100)}%`, 262, y + 104);
+  }
+  // Zoned damage diagram: wing / engine / gear, colour by severity.
+  const zones = plane.damageZones || { wing: 0, engine: 0, gear: 0 };
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(242,247,251,0.85)';
+  ctx.fillText('DAMAGE', 30, y + 124);
+  [['WING', zones.wing], ['ENGINE', zones.engine], ['GEAR', zones.gear]].forEach(([label, v], i) => {
+    const zx = 88 + i * 66;
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    roundRect(ctx, zx, y + 112, 44, 10, 4);
+    ctx.fill();
+    ctx.fillStyle = v > 60 ? '#ff5a48' : v > 28 ? '#ffb84d' : v > 4 ? '#ffe28a' : '#7fe8a8';
+    if (v > 1) {
+      roundRect(ctx, zx, y + 112, Math.max(5, 44 * clamp(v / 100, 0, 1)), 10, 4);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(242,247,251,0.9)';
+    ctx.fillText(`${label} ${Math.round(v)}`, zx - 2, y + 138);
+  });
+  // Slip ball: adverse yaw made visible — centre it with rudder.
+  const slipX = 308, slipY = y + 120;
+  ctx.strokeStyle = 'rgba(242,247,251,0.6)';
+  ctx.lineWidth = 1.4;
+  roundRect(ctx, slipX - 34, slipY - 8, 68, 16, 8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(slipX - 7, slipY - 8); ctx.lineTo(slipX - 7, slipY + 8);
+  ctx.moveTo(slipX + 7, slipY - 8); ctx.lineTo(slipX + 7, slipY + 8);
+  ctx.stroke();
+  ctx.fillStyle = Math.abs(plane.yawSlip) > 0.45 ? '#ffb84d' : '#7fd4ff';
+  ctx.beginPath();
+  ctx.arc(slipX + clamp(plane.yawSlip, -1, 1) * 27, slipY, 6, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function bar(game, x, y, w, label, frac, color) {
@@ -298,17 +370,18 @@ export function drawWarnings(game) {
   if (!warnings.length) return;
   const { ctx, W, H } = game;
   const blink = Math.sin(game.t * 7) > -0.25;
-  warnings.forEach((warning, i) => {
+  const cx = W / 2 - (game.debriefOffsetX ? 270 : 0);
+  warnings.slice(0, 3).forEach((warning, i) => {
     if (warning.level === 'danger' && !blink) return;
-    const y = H * 0.235 + i * 40;
-    ctx.font = 'bold 25px system-ui, sans-serif';
+    const y = H * (game.debriefOffsetX ? 0.275 : 0.235) + i * 40;
+    ctx.font = 'bold 23px system-ui, sans-serif';
     const w = ctx.measureText(warning.text).width + 44;
     ctx.fillStyle = warning.level === 'danger' ? 'rgba(160,26,16,0.82)' : 'rgba(150,96,10,0.82)';
-    roundRect(ctx, W / 2 - w / 2, y - 28, w, 38, 8);
+    roundRect(ctx, cx - w / 2, y - 28, w, 38, 8);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
-    ctx.fillText(warning.text, W / 2, y);
+    ctx.fillText(warning.text, cx, y);
   });
 }
 
@@ -320,10 +393,11 @@ export function drawBanner(game) {
   ctx.globalAlpha = fade;
   ctx.font = 'bold 30px system-ui, sans-serif';
   const w = ctx.measureText(m.banner).width + 56;
-  panel(game, W / 2 - w / 2, H * 0.145, w, 52, 0.58);
+  const cx = W / 2 - (game.debriefOffsetX ? 250 : 0);
+  panel(game, cx - w / 2, H * 0.145, w, 52, 0.58);
   ctx.fillStyle = AMBER;
   ctx.textAlign = 'center';
-  ctx.fillText(m.banner, W / 2, H * 0.145 + 36);
+  ctx.fillText(m.banner, cx, H * 0.145 + 36);
   ctx.globalAlpha = 1;
 }
 
@@ -355,6 +429,70 @@ export function drawTargetMarker(game) {
   ctx.fillText(`${target.label} ${(dist / 1000).toFixed(1)}km`, x, y + (onScreen ? 34 : -20));
 }
 
+// Photo Recon viewfinder: corner brackets + live framing score estimate.
+// Green brackets mean the shot in the can would score; press P.
+export function drawPhotoViewfinder(game) {
+  const frame = photoFraming(game);
+  if (!frame) return;
+  const { ctx, W, H } = game;
+  const cx = W / 2, cy = H * 0.44, w = 340, h = 210;
+  const good = frame.quality > 0.55;
+  ctx.strokeStyle = good ? 'rgba(90,255,160,0.95)' : 'rgba(255,196,64,0.9)';
+  ctx.lineWidth = 3.4;
+  const c = 44;
+  for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * w / 2, cy + sy * h / 2 - sy * c);
+    ctx.lineTo(cx + sx * w / 2, cy + sy * h / 2);
+    ctx.lineTo(cx + sx * w / 2 - sx * c, cy + sy * h / 2);
+    ctx.stroke();
+  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = good ? '#5affa0' : AMBER;
+  ctx.font = 'bold 17px system-ui, sans-serif';
+  ctx.fillText(`FRAME ${Math.round(frame.quality * 1000)}/1000 · ${Math.round(frame.dist)} m · P TO SHOOT`,
+    cx, cy + h / 2 + 30);
+  ctx.font = '600 13.5px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(242,247,251,0.92)';
+  const hints = [];
+  if (frame.centre < 0.7) hints.push('centre the landmark');
+  if (frame.range < 0.85) hints.push(frame.dist > 900 ? 'get closer (350–900 m)' : 'too close — back off');
+  if (frame.low < 0.85) hints.push(game.plane.agl > 450 ? 'descend below 450 m AGL' : 'climb a little');
+  ctx.fillText(hints.length ? hints.join(' · ') : 'perfect framing — shoot!', cx, cy + h / 2 + 52);
+}
+
+// Escort separation meter: distance to the slot with a green capture band.
+export function drawSeparationMeter(game) {
+  const m = game.mission;
+  const { ctx, W, H } = game;
+  const w = 380, x = W / 2 - w / 2, y = H - 74;
+  panel(game, x, y, w, 52, 0.55);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = CYAN;
+  ctx.font = 'bold 12.5px system-ui, sans-serif';
+  ctx.fillText('FORMATION SEPARATION', x + 16, y + 20);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = m.inSlot ? '#5affa0' : AMBER;
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.fillText(m.inSlot ? `IN SLOT · ${formatTime(m.formationTime)}` : `${Math.round(m.separation)} m`,
+    x + w - 16, y + 21);
+  const bx = x + 16, bw = w - 32, by = y + 30;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  roundRect(ctx, bx, by, bw, 11, 5);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(90,255,160,0.45)';            // capture band < 130 m of 600
+  roundRect(ctx, bx, by, bw * (130 / 600), 11, 5);
+  ctx.fill();
+  const frac = clamp(m.separation / 600, 0, 1);
+  ctx.fillStyle = m.inSlot ? '#5affa0' : '#ffb84d';
+  ctx.beginPath();
+  ctx.arc(bx + frac * bw, by + 5.5, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#10141c';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
 function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
   const words = text.split(' ');
   let line = '';
@@ -383,56 +521,79 @@ export function drawStartMenu(game) {
   ctx.textAlign = 'center';
   ctx.fillStyle = AMBER;
   ctx.font = `bold ${Math.round(H * 0.028)}px system-ui, sans-serif`;
-  ctx.fillText('E M B E R   C O A S T   R E S C U E', W / 2, H * 0.135);
+  ctx.fillText('E M B E R   C O A S T   R E S C U E', W / 2, H * 0.085);
   ctx.fillStyle = '#ffffff';
-  ctx.font = `900 ${Math.round(H * 0.105)}px system-ui, sans-serif`;
+  ctx.font = `900 ${Math.round(H * 0.088)}px system-ui, sans-serif`;
   ctx.shadowColor = 'rgba(0,0,0,0.45)';
   ctx.shadowBlur = 18;
-  ctx.fillText('SKYWARDEN', W / 2, H * 0.235);
+  ctx.fillText('SKYWARDEN', W / 2, H * 0.175);
   ctx.shadowBlur = 0;
-  ctx.font = `600 ${Math.round(H * 0.024)}px system-ui, sans-serif`;
+  ctx.font = `600 ${Math.round(H * 0.022)}px system-ui, sans-serif`;
   ctx.fillStyle = 'rgba(242,247,251,0.92)';
-  ctx.fillText('Ring runs · rescue drops · storm landings over a living archipelago', W / 2, H * 0.285);
+  ctx.fillText('Six sorties over a living archipelago — rings, rescue, storm, photo recon, escort', W / 2, H * 0.215);
 
-  const cardW = Math.min(272, W * 0.215), cardH = H * 0.30;
-  const gap = 18;
-  const totalW = cardW * 4 + gap * 3;
-  const startX = W / 2 - totalW / 2, cardY = H * 0.36;
+  // Campaign sortie board: 3 x 2 cards, each stamped with the medal and
+  // best score held in localStorage from previous flights.
+  const best = loadBestScores();
+  const medalColors = { GOLD: '#ffd94d', SILVER: '#d7e3ee', BRONZE: '#e09a5a' };
+  const cardW = Math.min(392, W * 0.30), cardH = H * 0.235;
+  const gap = 16;
+  const totalW = cardW * 3 + gap * 2;
+  const startX = W / 2 - totalW / 2, startY = H * 0.255;
   game.menuCards = MISSIONS.map((mission, i) => {
-    const x = startX + i * (cardW + gap);
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = startX + col * (cardW + gap);
+    const y = startY + row * (cardH + gap);
     const hover = game.input.mouseX > (x / W) * 2 - 1 && game.input.mouseX < ((x + cardW) / W) * 2 - 1 &&
-      game.input.mouseY > (cardY / H) * 2 - 1 && game.input.mouseY < ((cardY + cardH) / H) * 2 - 1;
-    panel(game, x, cardY, cardW, cardH, hover ? 0.78 : 0.62);
+      game.input.mouseY > (y / H) * 2 - 1 && game.input.mouseY < ((y + cardH) / H) * 2 - 1;
+    panel(game, x, y, cardW, cardH, hover ? 0.80 : 0.64);
     ctx.strokeStyle = hover ? AMBER : 'rgba(255,184,77,0.45)';
     ctx.lineWidth = hover ? 2.6 : 1.4;
-    roundRect(ctx, x, cardY, cardW, cardH, 10);
+    roundRect(ctx, x, y, cardW, cardH, 10);
     ctx.stroke();
     ctx.textAlign = 'left';
     ctx.fillStyle = AMBER;
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText(`SORTIE ${i + 1} · KEY ${i + 1}`, x + 18, cardY + 32);
+    ctx.font = 'bold 12.5px system-ui, sans-serif';
+    ctx.fillText(`SORTIE ${i + 1} · KEY ${i + 1}`, x + 16, y + 26);
+    const record = best[mission.id];
+    ctx.textAlign = 'right';
+    if (record) {
+      ctx.fillStyle = medalColors[record.medal] || 'rgba(242,247,251,0.85)';
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.fillText(`★ ${record.medal} · BEST ${record.total}`, x + cardW - 16, y + 26);
+    } else if (mission.id !== 'free') {
+      ctx.fillStyle = 'rgba(242,247,251,0.55)';
+      ctx.font = 'bold 12.5px system-ui, sans-serif';
+      ctx.fillText('NOT FLOWN', x + cardW - 16, y + 26);
+    }
+    ctx.textAlign = 'left';
     ctx.fillStyle = '#ffffff';
-    ctx.font = `900 ${Math.round(cardW * 0.105)}px system-ui, sans-serif`;
-    wrapText(ctx, mission.name, x + 18, cardY + 66, cardW - 36, cardW * 0.115);
-    ctx.font = '600 14.5px system-ui, sans-serif';
+    ctx.font = '900 27px system-ui, sans-serif';
+    ctx.fillText(mission.name, x + 16, y + 58);
+    ctx.font = '600 14px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(242,247,251,0.94)';
-    wrapText(ctx, mission.brief, x + 18, cardY + 118, cardW - 36, 20);
-    ctx.font = '13.5px system-ui, sans-serif';
+    wrapText(ctx, mission.brief, x + 16, y + 82, cardW - 32, 19);
+    ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = CYAN;
-    wrapText(ctx, mission.detail, x + 18, cardY + cardH - 58, cardW - 36, 18);
-    return { x: x / W, y: cardY / H, w: cardW / W, h: cardH / H, id: mission.id };
+    wrapText(ctx, mission.detail, x + 16, y + cardH - 40, cardW - 32, 17);
+    return { x: x / W, y: y / H, w: cardW / W, h: cardH / H, id: mission.id };
   });
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(242,247,251,0.9)';
   ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText('Click a sortie or press 1–4 · Arrows fly · Shift throttle · C cockpit · H help', W / 2, H * 0.745);
+  ctx.fillText('Click a sortie or press 1–6 · Arrows fly · Shift throttle · Q/E rudder · C cockpit · H help', W / 2, H * 0.815);
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,217,77,0.9)';
+  const flown = MISSIONS.filter((m) => best[m.id]).length;
+  ctx.fillText(flown ? `Campaign record: ${flown}/6 sorties flown — medals and best scores are kept between flights`
+    : 'Fly a sortie to open your campaign record — medals and best scores persist', W / 2, H * 0.852);
 }
 
 export function drawHelpOverlay(game) {
   const { ctx, W, H } = game;
   ctx.fillStyle = 'rgba(6,12,20,0.72)';
   ctx.fillRect(0, 0, W, H);
-  const w = 560, h = 470, x = W / 2 - w / 2, y = H / 2 - h / 2;
+  const w = 600, h = 540, x = W / 2 - w / 2, y = H / 2 - h / 2;
   panel(game, x, y, w, h, 0.92);
   ctx.textAlign = 'left';
   ctx.fillStyle = AMBER;
@@ -448,8 +609,9 @@ export function drawHelpOverlay(game) {
   });
   ctx.fillStyle = 'rgba(242,247,251,0.75)';
   ctx.font = '14px system-ui, sans-serif';
-  ctx.fillText('Watch airspeed: below stall the wing buffets and drops. Land gently,', x + 34, y + h - 48);
-  ctx.fillText('on the centreline, gear down — the grade remembers everything.', x + 34, y + h - 26);
+  ctx.fillText('Mind the engine: sustained full throttle overheats her and thins the oil;', x + 34, y + h - 72);
+  ctx.fillText('storm moisture ices the carb at part throttle. Rolling yaws the nose', x + 34, y + h - 50);
+  ctx.fillText('away from the turn — coordinate with rudder, centre the slip ball.', x + 34, y + h - 28);
 }
 
 export function drawDebrief(game) {
@@ -457,20 +619,11 @@ export function drawDebrief(game) {
   if (!m || !m.debrief) return;
   const { ctx, W, H } = game;
   const d = m.debrief;
-  ctx.fillStyle = 'rgba(6,12,20,0.45)';
+  // game.debriefOffsetX slides the card aside (screenshot composition) and
+  // lightens the dim so the aircraft and field stay readable behind it.
+  const offsetX = game.debriefOffsetX || 0;
+  ctx.fillStyle = `rgba(6,12,20,${offsetX ? 0.16 : 0.45})`;
   ctx.fillRect(0, 0, W, H);
-  const w = 520, h = 400, x = W / 2 - w / 2, y = H / 2 - h / 2;
-  panel(game, x, y, w, h, 0.92);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.fillText(`${m.def.name} — DEBRIEF`, W / 2, y + 44);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '900 54px system-ui, sans-serif';
-  ctx.fillText(d.medal === '—' ? 'AIRCRAFT DOWN' : `${d.medal} MEDAL`, W / 2, y + 104);
-  ctx.font = '600 17px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(242,247,251,0.94)';
-  wrapTextCentered(ctx, d.summary, W / 2, y + 138, w - 80, 23);
   const rows = [
     ['Mission score', d.score],
     ['Time bonus', `+${d.timeBonus}`],
@@ -478,24 +631,54 @@ export function drawDebrief(game) {
     ['Damage penalty', `-${d.damagePenalty}`],
     ['Sortie time', formatTime(d.time)],
     ...(d.grade ? [['Touchdown grade', d.grade]] : []),
+    ...(d.zones ? [[
+      'Damage wing / engine / gear',
+      `${Math.round(d.zones.wing)} / ${Math.round(d.zones.engine)} / ${Math.round(d.zones.gear)}`,
+    ]] : []),
+    ...(d.oilPressure !== undefined
+      ? [['Oil / head temp at shutdown', `${d.oilPressure} psi · ${d.engineTemp}°C`]] : []),
+    ...(d.photos ? d.photos.map((p) => [`Photo — ${p.name.toLowerCase()}`, `${p.best}/1000`]) : []),
+    ...(d.formationTime !== null && d.formationTime !== undefined
+      ? [['Time in formation slot', formatTime(d.formationTime)]] : []),
+    ...(d.bestTotal !== undefined
+      ? [[d.isNewBest ? 'Campaign best — NEW BEST' : 'Campaign best', d.bestTotal]] : []),
   ];
-  ctx.font = '600 16px system-ui, sans-serif';
+  const w = offsetX ? 472 : 540, h = 252 + rows.length * 27;
+  const x = W / 2 - w / 2 + offsetX, y = Math.max(24, H / 2 - h / 2);
+  const cx = x + w / 2;
+  panel(game, x, y, w, h, 0.93);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = AMBER;
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText(`${m.def.name} — DEBRIEF`, cx, y + 42);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 50px system-ui, sans-serif';
+  ctx.fillText(d.medal === '—' ? 'AIRCRAFT DOWN' : `${d.medal} MEDAL`, cx, y + 98);
+  if (d.grade && d.grade !== 'CRASH') {
+    ctx.fillStyle = AMBER;
+    ctx.font = '900 21px system-ui, sans-serif';
+    ctx.fillText(`TOUCHDOWN GRADE ${d.grade}`, cx, y + 128);
+  }
+  ctx.font = '600 16.5px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(242,247,251,0.94)';
+  wrapTextCentered(ctx, d.summary, cx, y + (d.grade ? 156 : 134), w - 80, 22);
+  ctx.font = '600 15.5px system-ui, sans-serif';
   rows.forEach(([label, value], i) => {
     const ly = y + 196 + i * 27;
     ctx.textAlign = 'left';
-    ctx.fillStyle = 'rgba(242,247,251,0.82)';
-    ctx.fillText(label, x + 64, ly);
+    ctx.fillStyle = label.includes('NEW BEST') ? '#ffd94d' : 'rgba(242,247,251,0.82)';
+    ctx.fillText(label, x + 52, ly);
     ctx.textAlign = 'right';
-    ctx.fillStyle = INK;
-    ctx.fillText(String(value), x + w - 64, ly);
+    ctx.fillStyle = label.includes('NEW BEST') ? '#ffd94d' : INK;
+    ctx.fillText(String(value), x + w - 52, ly);
   });
   ctx.textAlign = 'center';
   ctx.fillStyle = AMBER;
-  ctx.font = '900 34px system-ui, sans-serif';
-  ctx.fillText(`TOTAL ${d.total}`, W / 2, y + h - 62);
+  ctx.font = '900 33px system-ui, sans-serif';
+  ctx.fillText(`TOTAL ${d.total}`, cx, y + h - 56);
   ctx.font = '600 15px system-ui, sans-serif';
   ctx.fillStyle = 'rgba(242,247,251,0.9)';
-  ctx.fillText('Enter — fly again · Esc — mission board', W / 2, y + h - 28);
+  ctx.fillText('Enter — fly again · Esc — mission board', cx, y + h - 24);
 }
 
 function wrapTextCentered(ctx, text, cx, y, maxWidth, lineHeight) {

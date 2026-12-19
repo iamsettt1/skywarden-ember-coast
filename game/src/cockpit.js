@@ -253,8 +253,8 @@ function drawEngineCluster(game, x, cy, s) {
     plane.fuel < 14 ? '#ff5a48' : '#7fd4ff');
   drawSmallGauge(game, x - 52 * s, cy + 44 * s, 34 * s, 'TEMP', clamp(plane.engineTemp / 130, 0, 1),
     plane.engineTemp > 104 ? '#ff5a48' : '#9fe8a8');
-  drawSmallGauge(game, x + 52 * s, cy + 44 * s, 34 * s, 'DMG', plane.damage / 100,
-    plane.damage > 45 ? '#ff5a48' : '#c9b8ff');
+  drawSmallGauge(game, x + 52 * s, cy + 44 * s, 34 * s, 'OIL', clamp(plane.oilPressure / 82, 0, 1),
+    plane.oilPressure < 26 ? '#ff5a48' : plane.oilPressure < 38 ? '#ffb84d' : '#7fe8a8');
 }
 
 function drawSmallGauge(game, x, y, r, label, frac, color) {
@@ -267,10 +267,12 @@ function drawWarningLamps(game, panelY, s) {
   const ctx = game.ctx;
   const plane = game.plane;
   const lamps = [
-    ['STALL', plane.stalled, '#ff4030'],
+    ['STALL', plane.stalled || plane.spin !== 0, '#ff4030'],
     ['GEAR', plane.gearDown, '#3fae5a'],
     ['FLAPS', plane.flaps > 0, '#e8b93c'],
     ['FUEL', plane.fuel < 14, '#ff4030'],
+    ['OIL', plane.oilPressure < 26, '#ff4030'],
+    ['ICE', plane.carbIce > 0.45, '#7fd4ff'],
   ];
   lamps.forEach(([label, on, color], i) => {
     const x = game.W * 0.045 + (i % 2) * 72 * s;

@@ -46,7 +46,7 @@ try {
   writeFileSync(join(outputDir, 'dossier.json'), dossier);
   const dossierBytes = Buffer.byteLength(dossier);
   console.log(`SKYWARDEN handed in: game/, screenshots/ and dossier.json (${dossierBytes} bytes) in ${outputDir}`);
-  console.log('Sorties aboard: Ring Run, Rescue Drop, Storm Landing, Free Flight.');
+  console.log('Sorties aboard: Ring Run, Rescue Drop, Storm Landing, Photo Recon, Escort, Free Flight.');
 } catch (err) {
   if (err instanceof DossierError) {
     console.error(`main.ts: dossier refused: ${err.message}`);
